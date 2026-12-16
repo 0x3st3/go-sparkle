@@ -1,5 +1,6 @@
 #define BUILDING_SPARKLE_SOURCES_EXTERNALLY
 
+#import <Block.h>
 #import <Foundation/Foundation.h>
 #import <Headers/SPUUpdater.h>
 #import <Headers/SPUUpdaterDelegate.h>
@@ -55,7 +56,28 @@ static BOOL silentInstall = NO;
 static uint64_t downloadedLength = 0;
 static uint64_t expectedLength = 0;
 
+// The cancel handle Sparkle gave for the current check or download; nil once neither can be cancelled.
+static void (^silentCancellation)(void) = nil;
+
+static void keepCancellation(void (^cancellation)(void)) {
+  if (silentCancellation) {
+    Block_release(silentCancellation);
+  }
+  silentCancellation = cancellation ? Block_copy(cancellation) : nil;
+}
+
+// Asks Pory to quit again while Sparkle's installer waits for it; nil once the installer stops waiting.
+static void (^retryTermination)(void) = nil;
+
+static void keepRetryTermination(void (^retry)(void)) {
+  if (retryTermination) {
+    Block_release(retryTermination);
+  }
+  retryTermination = retry ? Block_copy(retry) : nil;
+}
+
 static void failSilentInstall(NSString *reason) {
+  keepCancellation(nil);
   if (!silentInstall) {
     return;
   }
@@ -86,7 +108,7 @@ static void failSilentInstall(NSString *reason) {
 }
 
 - (void)showUserInitiatedUpdateCheckWithCancellation:(void (^)(void))cancellation {
-  (void)cancellation;
+  keepCancellation(cancellation);
 }
 
 - (void)showUpdateFoundWithAppcastItem:(SUAppcastItem *)appcastItem
@@ -120,7 +142,7 @@ static void failSilentInstall(NSString *reason) {
 }
 
 - (void)showDownloadInitiatedWithCancellation:(void (^)(void))cancellation {
-  (void)cancellation;
+  keepCancellation(cancellation);
   downloadedLength = 0;
   expectedLength = 0;
   goSparkleInstallDownloading(downloadedLength, expectedLength);
@@ -137,6 +159,7 @@ static void failSilentInstall(NSString *reason) {
 }
 
 - (void)showDownloadDidStartExtractingUpdate {
+  keepCancellation(nil);
   goSparkleInstallExtracting();
 }
 
@@ -150,8 +173,8 @@ static void failSilentInstall(NSString *reason) {
 
 - (void)showInstallingUpdateWithApplicationTerminated:(BOOL)applicationTerminated
                           retryTerminatingApplication:(void (^)(void))retryTerminatingApplication {
-  (void)applicationTerminated;
-  (void)retryTerminatingApplication;
+  keepCancellation(nil);
+  keepRetryTermination(applicationTerminated ? nil : retryTerminatingApplication);
   if (silentInstall) {
     silentInstall = NO;
     goSparkleInstallInstalling();
@@ -160,10 +183,12 @@ static void failSilentInstall(NSString *reason) {
 
 - (void)showUpdateInstalledAndRelaunched:(BOOL)relaunched acknowledgement:(void (^)(void))acknowledgement {
   (void)relaunched;
+  keepRetryTermination(nil);
   acknowledgement();
 }
 
 - (void)dismissUpdateInstallation {
+  keepRetryTermination(nil);
   failSilentInstall(@"The update ended before it was installed");
 }
 @end
@@ -205,10 +230,32 @@ void sparkle_installSilently() {
       silentUpdater = next;
     }
     if ([silentUpdater sessionInProgress]) {
+      // The installer has the update and only waits for the app to quit: ask again rather than refuse.
+      if (retryTermination) {
+        silentInstall = NO;
+        retryTermination();
+        goSparkleInstallInstalling();
+        return;
+      }
       failSilentInstall(@"An update is already in progress");
       return;
     }
     [silentUpdater checkForUpdates];
+  });
+}
+
+// Reports the silent install as failed with reason, then cancels its check or download if one is
+// still running. Past the download Sparkle offers nothing to cancel; the failure is still reported once.
+void sparkle_cancelSilentInstall(const char *reason) {
+  NSString *message = [(reason ? @(reason) : @"The update was cancelled") copy];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    void (^cancel)(void) = silentCancellation ? Block_copy(silentCancellation) : nil;
+    failSilentInstall(message);
+    [message release];
+    if (cancel) {
+      cancel();
+      Block_release(cancel);
+    }
   });
 }
 

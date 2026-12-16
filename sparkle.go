@@ -18,6 +18,7 @@ void sparkle_checkForUpdates();
 void sparkle_checkForUpdatesInBackground();
 
 void sparkle_installSilently();
+void sparkle_cancelSilentInstall(const char*);
 
 void sparkle_setAutomaticallyChecksForUpdates(int);
 int sparkle_automaticallyChecksForUpdates();
@@ -112,12 +113,23 @@ var (
 )
 
 // InstallSilently checks the feed and, when it finds an update, downloads,
-// installs and relaunches the app without showing any window.
+// installs and relaunches the app without showing any window. While Sparkle's
+// installer already holds an update and waits for the app to quit, it asks the
+// app to quit again and runs Installing, instead of starting a second session.
 func InstallSilently(events InstallEvents) {
 	installEventsMu.Lock()
 	installEvents = events
 	installEventsMu.Unlock()
 	C.sparkle_installSilently()
+}
+
+// CancelSilentInstall ends a silent install that hasn't reached the installer, as when it
+// stalls: Failed runs once with reason, and a check or download still running is cancelled so
+// the next InstallSilently starts afresh. Once the installer has taken over it reports nothing.
+func CancelSilentInstall(reason string) {
+	cReason := C.CString(reason)
+	defer C.free(unsafe.Pointer(cReason))
+	C.sparkle_cancelSilentInstall(cReason)
 }
 
 func currentInstallEvents() InstallEvents {
