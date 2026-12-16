@@ -66,6 +66,16 @@ static void keepCancellation(void (^cancellation)(void)) {
   silentCancellation = cancellation ? Block_copy(cancellation) : nil;
 }
 
+// Asks Pory to quit again while Sparkle's installer waits for it; nil once the installer stops waiting.
+static void (^retryTermination)(void) = nil;
+
+static void keepRetryTermination(void (^retry)(void)) {
+  if (retryTermination) {
+    Block_release(retryTermination);
+  }
+  retryTermination = retry ? Block_copy(retry) : nil;
+}
+
 static void failSilentInstall(NSString *reason) {
   keepCancellation(nil);
   if (!silentInstall) {
@@ -163,9 +173,8 @@ static void failSilentInstall(NSString *reason) {
 
 - (void)showInstallingUpdateWithApplicationTerminated:(BOOL)applicationTerminated
                           retryTerminatingApplication:(void (^)(void))retryTerminatingApplication {
-  (void)applicationTerminated;
-  (void)retryTerminatingApplication;
   keepCancellation(nil);
+  keepRetryTermination(applicationTerminated ? nil : retryTerminatingApplication);
   if (silentInstall) {
     silentInstall = NO;
     goSparkleInstallInstalling();
@@ -174,10 +183,12 @@ static void failSilentInstall(NSString *reason) {
 
 - (void)showUpdateInstalledAndRelaunched:(BOOL)relaunched acknowledgement:(void (^)(void))acknowledgement {
   (void)relaunched;
+  keepRetryTermination(nil);
   acknowledgement();
 }
 
 - (void)dismissUpdateInstallation {
+  keepRetryTermination(nil);
   failSilentInstall(@"The update ended before it was installed");
 }
 @end
@@ -219,6 +230,13 @@ void sparkle_installSilently() {
       silentUpdater = next;
     }
     if ([silentUpdater sessionInProgress]) {
+      // The installer has the update and only waits for the app to quit: ask again rather than refuse.
+      if (retryTermination) {
+        silentInstall = NO;
+        retryTermination();
+        goSparkleInstallInstalling();
+        return;
+      }
       failSilentInstall(@"An update is already in progress");
       return;
     }

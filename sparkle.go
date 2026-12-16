@@ -113,7 +113,9 @@ var (
 )
 
 // InstallSilently checks the feed and, when it finds an update, downloads,
-// installs and relaunches the app without showing any window.
+// installs and relaunches the app without showing any window. While Sparkle's
+// installer already holds an update and waits for the app to quit, it asks the
+// app to quit again and runs Installing, instead of starting a second session.
 func InstallSilently(events InstallEvents) {
 	installEventsMu.Lock()
 	installEvents = events
